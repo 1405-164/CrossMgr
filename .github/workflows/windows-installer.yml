@@ -18,7 +18,6 @@ on:
   push:
     branches:
       - master
-      - claude/windows-installer
     tags:
       - "btc-v*"
     paths-ignore:
@@ -28,7 +27,6 @@ on:
   pull_request:
     branches:
       - master
-      - claude/windows-installer
   workflow_dispatch:
     inputs:
       all_programs:
