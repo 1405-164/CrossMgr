@@ -248,7 +248,14 @@ def FixPulled( riderResults, race, category ):
 	
 	riderResultsNew.extend( v[-1] for v in pullSort )
 	riderResultsNew.extend( nonFinishers)
-	
+
+	# The positions were assigned before the pulled riders were re-sequenced.
+	# Renumber so that pos matches the order from the Pulled table.
+	relSuffix = ' ' + _('REL')
+	for pos, rr in enumerate(riderResultsNew):
+		if rr.status == Finisher:
+			rr.pos = '{}{}'.format( pos+1, relSuffix if rr.pos.endswith(relSuffix) else '' )
+
 	riderResults[:] = riderResultsNew
 
 def _GetResultsCore( category ):
