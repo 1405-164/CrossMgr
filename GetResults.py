@@ -234,6 +234,7 @@ def FixPulled( riderResults, race, category ):
 			lapsCompleted = max( 0, winnerLaps - pulledLapsToGo )
 			del rr.raceTimes[((lapsCompleted+1) if lapsCompleted else 0):]
 			del rr.lapTimes[lapsCompleted:]
+			rr.laps = len(rr.lapTimes)
 			rr.lastTime = rr.lastTimeOrig = rr._lastTimeOrig = rr.raceTimes[-1] if rr.raceTimes else 0.0
 
 	pullSort.sort()
