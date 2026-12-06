@@ -244,7 +244,9 @@ def FixPulled( riderResults, race, category ):
 			lapsCompleted = max( 0, winnerLaps - pulledLapsToGo )
 			del rr.raceTimes[((lapsCompleted+1) if lapsCompleted else 0):]
 			del rr.lapTimes[lapsCompleted:]
-			rr.laps = len(rr.lapTimes)
+			# The laps follow the Laps to Go from the Pulled table, even if the lap the rider
+			# was pulled on has no recorded time (riders are pulled before the finish line).
+			rr.laps = lapsCompleted
 			rr.lastTime = rr.lastTimeOrig = rr._lastTimeOrig = rr.raceTimes[-1] if rr.raceTimes else 0.0
 
 	pullSort.sort()
