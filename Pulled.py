@@ -388,6 +388,11 @@ class Pulled( wx.Panel ):
 					rider = race.riders[bib]
 				except KeyError:
 					continue
+				
+				# Only pull riders the Error column accepts.  In particular, do not
+				# change a DNF, DNS or DQ rider back to Pulled because the bib is still in the table.
+				if rider.status not in (Finisher, Pulled) or race.getCategory(bib) != category:
+					continue
 					
 				# A Pulled rider needs a status time.  Without one, RiderDetail
 				# sets it to zero, which removes all the rider's laps.
