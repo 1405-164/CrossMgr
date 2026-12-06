@@ -72,6 +72,8 @@ class TimeEditor(gridlib.GridCellEditor):
 		return TimeEditor()
 
 class Pulled( wx.Panel ):
+	spareRows = 20
+	
 	def __init__( self, parent, id=wx.ID_ANY, size=wx.DefaultSize ):
 		super().__init__( parent, id, size=size )
 		
@@ -88,6 +90,7 @@ class Pulled( wx.Panel ):
 		self.Bind(wx.EVT_CHOICE, self.doChooseCategory, self.categoryChoice)
 		self.useTableToPullRidersCkBox = wx.CheckBox( self, label=_('Use this Table to Pull Riders') )
 		self.useTableToPullRidersCkBox.SetToolTip( wx.ToolTip(_('Also requires Laps to be set in Categories screen.')) )
+		self.useTableToPullRidersCkBox.Bind( wx.EVT_CHECKBOX, self.onUseTableToPullRiders )
 		self.commitBtn = wx.Button( self, label=_('Commit') )
 		self.commitBtn.Bind( wx.EVT_BUTTON, self.doCommit )
 		self.hbs.Add( self.showingCategoryLabel, flag=wx.LEFT | wx.ALIGN_CENTRE_VERTICAL, border=0 )
@@ -150,6 +153,19 @@ class Pulled( wx.Panel ):
 		Model.setCategoryChoice( self.categoryChoice.GetSelection(), 'resultsCategory' )
 		self.refresh()
 	
+	def onUseTableToPullRiders( self, event ):
+		race = Model.race
+		if race and race.useTableToPullRiders != self.useTableToPullRidersCkBox.GetValue():
+			race.useTableToPullRiders = self.useTableToPullRidersCkBox.GetValue()
+			race.setChanged()
+	
+	def ensureSpareRows( self, rowUsed=-1 ):
+		# Always keep spareRows empty rows after the last used row so that
+		# any number of riders can be entered.
+		rowsRequired = rowUsed + 1 + self.spareRows
+		if self.grid.GetNumberRows() < rowsRequired:
+			self.grid.AppendRows( rowsRequired - self.grid.GetNumberRows() )
+	
 	def doCommit( self, event ):
 		self.commit()
 		self.refresh()
@@ -207,6 +223,7 @@ class Pulled( wx.Panel ):
 	def onCellChange( self, event ):
 		row, col = event.GetRow(), event.GetCol()
 		colName = self.colNameFields[col][1]
+		self.ensureSpareRows( row )
 
 		if colName == 'pulledBib' or colName == 'lapsToGo':
 			bib = int( '0' + re.sub( '[^0-9]', '', self.grid.GetCellValue(row, self.iCol['pulledBib'])) )
@@ -277,7 +294,7 @@ class Pulled( wx.Panel ):
 		bibLapsToGo = { p[-1].num:abs(p[0]) for p in pulled }
 		pulled = [p[-1] for p in pulled]
 		
-		Utils.AdjustGridSize( self.grid, len(pulled) + 20 )
+		Utils.AdjustGridSize( self.grid, len(pulled) + self.spareRows )
 		for row, rr in enumerate(pulled):
 			self.setRow( rr.num, bibLapsToGo[rr.num], laps, row )
 		
@@ -291,6 +308,11 @@ class Pulled( wx.Panel ):
 		self.grid.AutoSizeRows( False )
 	
 	def refresh( self ):
+		# The checkbox is not saved with the window, so restore it from the race.
+		# Otherwise the next commit would silently switch the table off.
+		if Model.race:
+			self.useTableToPullRidersCkBox.SetValue( bool(Model.race.useTableToPullRiders) )
+		
 		success, info = self.getRaceInfo()
 		if not success:
 			return self.updateGrid()
@@ -324,7 +346,7 @@ class Pulled( wx.Panel ):
 		race.useTableToPullRiders = self.useTableToPullRidersCkBox.GetValue()
 		if not race.useTableToPullRiders:
 			self.grid.ClearGrid()
-			Utils.AdjustGridSize( self.grid, 20 )
+			Utils.AdjustGridSize( self.grid, self.spareRows )
 			return
 		
 		rows = [self.getRow(r) for r in range(self.grid.GetNumberRows())]
@@ -344,12 +366,14 @@ class Pulled( wx.Panel ):
 		
 		changed = False
 		Finisher, Pulled = Model.Rider.Finisher, Model.Rider.Pulled
+		tStatusPrev = {}
 		for rr in results:
 			rider = race.riders.get(rr.num, None)
 			if not rider or race.getCategory(rr.num) != category:
 				continue
 			if rider.status == Pulled:
-				rider.status = Finisher
+				tStatusPrev[rr.num] = rider.tStatus
+				rider.setStatus( Finisher )
 				changed = True
 		
 		lapsToGoPulled = defaultdict( list )
@@ -365,7 +389,13 @@ class Pulled( wx.Panel ):
 				except KeyError:
 					continue
 					
-				rider.status = Pulled
+				# A Pulled rider needs a status time.  Without one, RiderDetail
+				# sets it to zero, which removes all the rider's laps.
+				# Keep an existing time, otherwise use just after the last recorded time.
+				tStatus = tStatusPrev.get(bib, None) or rider.tStatus
+				if not tStatus:
+					tStatus = (rider.times[-1] + 1.0) if rider.times else None
+				rider.setStatus( Pulled, tStatus )
 				rider.pulledLapsToGo = lapsToGo
 				rider.pulledSequence = seq
 				changed = True

@@ -1327,7 +1327,9 @@ class RiderDetail( wx.Panel ):
 				self.setAtRaceTime( 0.0, False )
 			else:
 				if rider.tStatus is None:
-					rider.tStatus = 0.0
+					# Default to just after the last recorded time.
+					# A zero status time would remove all the rider's laps from the results.
+					rider.tStatus = (rider.times[-1] + 1.0) if rider.times else 0.0
 				self.setAtRaceTime( rider.tStatus, True )
 				
 			self.autocorrectLaps.SetValue( rider.autocorrectLaps )
