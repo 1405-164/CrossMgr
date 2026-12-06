@@ -327,10 +327,15 @@ class RaceOptionsProperties( wx.Panel ):
 class RfidProperties( wx.Panel ):
 	iResetStartClockOnFirstTag = 1
 	iSkipFirstTagRead = 2
-	choices = [	_('Manual Start: Collect every RFID read.') + '\n' + _('Does NOT restart race clock on first read.'),
-				_('Automatic Start: Reset start clock on first RFID read.') + '\n' + _('All riders get the start time of the first read.'),
-				_('Manual Start: Skip first RFID read for all riders.') + '\n' + _('Required when start run-up passes the finish on the first lap.')]
-
+	
+	@staticmethod
+	def getChoices():
+		return [
+			_('Manual Start: Collect every RFID read.') + '\n' + _('Does NOT restart race clock on first read.'),
+			_('Automatic Start: Reset start clock on first RFID read.') + '\n' + _('All riders get the start time of the first read.'),
+			_('Manual Start: Skip first RFID read for all riders.') + '\n' + _('Required when start run-up passes the finish on the first lap.')
+		]
+	
 	def __init__( self, parent, id = wx.ID_ANY ):
 		super().__init__( parent, id )
 		self.jchip = wx.CheckBox( self, style=wx.ALIGN_LEFT, label = _('Use RFID Reader During Race') )
@@ -339,7 +344,7 @@ class RfidProperties( wx.Panel ):
 			self,
 			label=_("Chip Timing Options"),
 			majorDimension=1,
-			choices=self.choices,
+			choices=self.getChoices(),
 			style=wx.RA_SPECIFY_COLS
 		)
 		
@@ -724,20 +729,21 @@ class OtherProperties( wx.Panel ):
 		
 		vs = wx.BoxSizer( wx.VERTICAL )
 		
-		ms = wx.StaticBoxSizer( wx.VERTICAL, self, _('Play Sounds') )
+		static_box = wx.StaticBox( self, label=_('Play Sounds') )
+		box_sizer = wx.StaticBoxSizer( static_box, wx.VERTICAL )
 
-		self.soundEnter = wx.CheckBox( self, label=_("when Bibs are Entered") )
+		self.soundEnter = wx.CheckBox( static_box, label=_("when Bibs are Entered") )
 		self.soundEnter.SetValue( True )
-		self.soundLeader = wx.CheckBox( self, label=_("to Announce the Leader") )
+		self.soundLeader = wx.CheckBox( static_box, label=_("to Announce the Leader") )
 		self.soundLeader.SetValue( True )
 		
-		ms.Add( self.soundEnter, flag=wx.ALL, border=4 )
-		ms.Add( self.soundLeader, flag=wx.ALL, border=4 )
+		box_sizer.Add( self.soundEnter, flag=wx.ALL, border=4 )
+		box_sizer.Add( self.soundLeader, flag=wx.ALL, border=4 )
 		
 		self.allowManualRFID = wx.CheckBox( self, label=_("Allow Manual RFID Entry") )
 		self.allowManualRFID.SetValue( False )
 		
-		vs.Add( ms, flag=wx.ALL, border=4 )
+		vs.Add( box_sizer, flag=wx.ALL, border=4 )
 		vs.Add( self.allowManualRFID, flag=wx.ALL, border=4 )
 		
 		self.SetSizer( vs )
@@ -1490,7 +1496,7 @@ class Properties( wx.Panel ):
 				path += '.cmnt'
 			
 			if os.path.isfile(path):
-				if not Utils.MessageOKCancel( self, '{}?\n\n{}'.format(_("Replace Existing Template"), path), _('Relace Template') ):
+				if not Utils.MessageOKCancel( self, '{}?\n\n{}'.format(_("Replace Existing Template"), path), _('Replace Template') ):
 					return
 			
 			template = Template.Template( Model.race )
@@ -1514,25 +1520,35 @@ class Properties( wx.Panel ):
 		except AttributeError:
 			return ''		
 		
-		gi.raceNum.SetValue( gi.raceNum.GetValue() + 1 )
-		gi.memo.SetValue( '' )
-		if	 gi.scheduledStart.GetValue() == '10:00' and gi.minutes.GetValue() == 40 and gi.raceNum.GetValue() == 2:
-			gi.scheduledStart.SetValue( '11:30' )
-			gi.minutes.SetValue( 50 )
-		elif gi.scheduledStart.GetValue() == '11:30' and gi.minutes.GetValue() == 50 and gi.raceNum.GetValue() == 3:
-			gi.scheduledStart.SetValue( '13:00' )
-			gi.minutes.SetValue( 60 )
+		today = wx.DateTime.Now() 
+		if gi.date.GetValue().Format("%Y-%m-%d") < today.Format("%Y-%m-%d"):
+			# If race occured in the past, just update to today's date.
+			# Do not advance the race number or change the start time.
+			# This supports recurring events better.
+			gi.date.SetValue( today )
 		else:
-			sStr = gi.scheduledStart.GetValue()
-			fields = sStr.split(':')
-			if len(fields) == 2:
-				mins = int(fields[0],10) * 60 + int(fields[1],10)
-				mins += gi.minutes.GetValue()
-				mins += 15	# Add time for a break.
-				if (mins/60) >= 24:
-					mins = 0
-				sNew = '{:02d}:{:02d}:00'.format(int(mins/60), mins%60)
-				gi.scheduledStart.SetValue( sNew )
+			# If the event occurs today, adjace the race number and start time.
+			# Keep the date the same.
+			# This supports advancing to a new race during the day.
+			gi.raceNum.SetValue( gi.raceNum.GetValue() + 1 )
+			gi.memo.SetValue( '' )
+			if	 gi.scheduledStart.GetValue() == '10:00' and gi.minutes.GetValue() == 40 and gi.raceNum.GetValue() == 2:
+				gi.scheduledStart.SetValue( '11:30' )
+				gi.minutes.SetValue( 50 )
+			elif gi.scheduledStart.GetValue() == '11:30' and gi.minutes.GetValue() == 50 and gi.raceNum.GetValue() == 3:
+				gi.scheduledStart.SetValue( '13:00' )
+				gi.minutes.SetValue( 60 )
+			else:
+				sStr = gi.scheduledStart.GetValue()
+				fields = sStr.split(':')
+				if len(fields) == 2:
+					mins = int(fields[0],10) * 60 + int(fields[1],10)
+					mins += gi.minutes.GetValue()
+					mins += 15	# Add time for a break.
+					if (mins/60) >= 24:
+						mins = 0
+					sNew = '{:02d}:{:02d}:00'.format(int(mins/60), mins%60)
+					gi.scheduledStart.SetValue( sNew )
 	
 	def onChanged( self, event ):
 		self.updateFileName()

@@ -1,3 +1,5 @@
+"use strict";
+
 const contrastColour = 'rgb( 255, 130, 0 )';
 
 function GetScaleRatio( wBitmap, hBitmap, width, height ) {
@@ -31,10 +33,14 @@ function intersectRect( a, b ) {
 class ScaledBitmap {
 	constructor( canvas, image=null, drawFinishLine=false, inset=true, drawCallback=null ) {
 		this.canvas = canvas;
-		this.SetImage( image );
 		this.mouseButtonDown = false;
 		this.background = 'rgb(232,232,232)';
+		
+		this.controlPointRadius = 6;
+		this.controlPointDragAttrs = [];
+		
 		this.resetMagRect();
+		
 		canvas.addEventListener('resize', this.OnSize.bind(this) );
 
 		this.drawFinishLine = drawFinishLine;
@@ -48,19 +54,21 @@ class ScaledBitmap {
 			canvas.addEventListener('pointercancel', this.OnPointerUp.bind(this), false);
 			canvas.addEventListener('pointerleave', this.OnPointerUp.bind(this), false);
 		}
-		this.Refresh();
+		this.SetImage( image );
 	}
 	
 	resetMagRect() {
-		this.beginX = 0;
-		this.beginY = 0;
-		this.endX = 0;
-		this.endY = 0;
+		this.xBegin = 0;
+		this.yBegin = 0;
+		this.xEnd = 0;
+		this.yEnd = 0;
 		this.sourceRect = [0,0,0,0];
+
+		this.controlPointDragAttrs.length = 0;
 	}
 	
 	getMagRect() {
-		return [Math.min(this.beginX, this.endX), Math.min(this.beginY, this.endY), Math.abs(this.endX-this.beginX), Math.abs(this.endY-this.beginY)];
+		return [Math.min(this.xBegin, this.xEnd), Math.min(this.yBegin, this.yEnd), Math.abs(this.xEnd-this.xBegin), Math.abs(this.yEnd-this.yBegin)];
 	}
 	
 	OnSize( event ) {
@@ -72,18 +80,37 @@ class ScaledBitmap {
 		if( event.pointerType == 'mouse' && (event.buttons != 1) )	// Ignore all mouse events except for left button.
 			return;
 		
+		// Check if the button is on a control point.
+		if( event.pointerType == 'mouse' && (event.buttons == 1) &&
+				(this.xBegin !== this.xEnd || this.yBegin !== this.yEnd) ) {
+			const x = event.offsetX, y = event.offsetY;
+			const cpr = this.controlPointRadius;
+			for( const [xAttr, yAttr] of [
+					['xBegin', 'yBegin'], ['xBegin', 'yEnd'],
+					['xEnd',   'yBegin'], ['xEnd',   'yEnd']
+				]) {
+				const xControl = this[xAttr], yControl = this[yAttr];
+				if( xControl-cpr <= x && x <= xControl+cpr &&
+					yControl-cpr <= y && y <= yControl+cpr ) {
+					this.controlPointDragAttrs = [xAttr, yAttr];
+					this.mouseButtonDown = true;
+					this.canvas.style.cursor = 'move';
+					this.OnPointerMove( event );
+					return;
+				}
+			}
+		}
+		
 		this.eventCache.push( event );
 		if( this.eventCache.length == 1 ) {
-			//console.log( 'OnPointerDown: initializing zoom' );
-			this.beginX = this.endX = this.eventCache[0].offsetX;
-			this.beginY = this.endY = this.eventCache[0].offsetY;
+			this.xBegin = this.xEnd = this.eventCache[0].offsetX;
+			this.yBegin = this.yEnd = this.eventCache[0].offsetY;
 			this.Refresh();
 			
 			this.mouseButtonDown = (event.pointerType == 'mouse' && (event.buttons == 1));
 			this.canvas.style.cursor = 'zoom-in';
 		}
 		else {
-			//console.log( 'OnPointerDown: pinch zoom point' );
 			this.OnPointerMove( event );
 		}
 	}
@@ -93,24 +120,30 @@ class ScaledBitmap {
 		if( i >= 0 )
 			this.eventCache[i] = event;
 		
+		if( this.mouseButtonDown && this.controlPointDragAttrs.length > 0 ) {
+			const [xAttr, yAttr] = [...this.controlPointDragAttrs];
+			this[xAttr] = event.offsetX;
+			this[yAttr] = event.offsetY;
+			this.Refresh();
+			return;
+		}
+		
 		if( this.eventCache.length == 1 ) {
 			if( this.mouseButtonDown ) {
-				//console.log( 'OnPointerMove: mouse expand zoom' );
-				this.endX   = this.eventCache[0].offsetX;
-				this.endY   = this.eventCache[0].offsetY;
+				this.xEnd   = this.eventCache[0].offsetX;
+				this.yEnd   = this.eventCache[0].offsetY;
 				this.Refresh();
 			}
 		}
 		else if( this.eventCache.length >= 2 ) {
-			//console.log( 'OnPointerMove: pinch expand zoom' );
-			this.beginX = this.beginY = Number.POSITIVE_INFINITY;
-			this.endX   = this.endY   = Number.NEGATIVE_INFINITY;
+			this.xBegin = this.yBegin = Number.POSITIVE_INFINITY;
+			this.xEnd   = this.yEnd   = Number.NEGATIVE_INFINITY;
 			for( let i = 0; i < this.eventCache.length; ++i ) {
 				const offsetX = this.eventCache[i].offsetX, offsetY = this.eventCache[i].offsetY;
-				this.beginX  = Math.min( this.beginX, offsetX );
-				this.beginY  = Math.min( this.beginY, offsetY );
-				this.endX    = Math.max( this.endX,   offsetX );
-				this.endY    = Math.max( this.endY,   offsetY );
+				this.xBegin  = Math.min( this.xBegin, offsetX );
+				this.yBegin  = Math.min( this.yBegin, offsetY );
+				this.xEnd    = Math.max( this.xEnd,   offsetX );
+				this.yEnd    = Math.max( this.yEnd,   offsetY );
 			}
 			this.Refresh();
 		}
@@ -124,6 +157,7 @@ class ScaledBitmap {
 		if( this.eventCache.length == 0 ) {
 			this.canvas.style.cursor = 'auto';
 			this.mouseButtonDown = false;
+			this.controlPointDragAttrs = [];
 		}
 		else
 			this.OnPointerMove( this.eventCache[0] );
@@ -156,10 +190,10 @@ class ScaledBitmap {
 		const xLeft = Math.max(0, (this.canvas.width - destWidth)/2);
 		const yTop = Math.max(0, (this.canvas.height - destHeight)/2);
 
-		this.beginX = xLeft + rect[0] * ratio;
-		this.beginY = yTop + rect[1] * ratio;
-		this.endX = this.beginX + rect[2] * ratio;
-		this.endY = this.beginY + rect[3] * ratio;
+		this.xBegin = xLeft + rect[0] * ratio;
+		this.yBegin = yTop + rect[1] * ratio;
+		this.xEnd = this.xBegin + rect[2] * ratio;
+		this.yEnd = this.yBegin + rect[3] * ratio;
 		
 		this.Refresh();
 	}
@@ -212,7 +246,8 @@ class ScaledBitmap {
 		this.sourceRect = sourceRect;
 			
 		const xCenter = sourceRect[0] + sourceRect[2] / 2, yCenter = sourceRect[1] + sourceRect[3] / 2;
-		const isWest = xCenter < this.image.width/2, isNorth = yCenter < this.image.width/2;
+		const isWest = xCenter < this.image.width/2;
+		const isNorth = yCenter < this.image.height/2;
 		let insetRect = this.getInsetRect( width, height, isWest, isNorth );
 		
 		const magRatio = GetScaleRatio( sourceRect[2], sourceRect[3], insetRect[2], insetRect[3] );
@@ -225,13 +260,22 @@ class ScaledBitmap {
 		
 		dc.drawImage( sourceImage, ...sourceRect, ...insetRect );
 
-		// Draw the outlines.
+		// Draw the outlines of the magnification rectangles.
 		dc.strokeStyle = 'rgb(200,200,0)';
 		dc.lineWidth = 2;
 
 		dc.beginPath();
 		dc.rect( ...insetRect );
 		dc.rect( ...magnifyRect );
+		
+		// Draw control squares on each corner of the magnifyRect.
+		const cpr = this.controlPointRadius;
+		for( const [x,y] of [
+				[this.xBegin, this.yBegin], [this.xBegin, this.yEnd],
+				[this.xEnd  , this.yBegin], [this.xEnd  , this.yEnd]
+			]) {
+			dc.rect( x-cpr, y-cpr, cpr*2, cpr*2 );
+		}
 		dc.stroke();
 		
 		// Draw the direction lines.
