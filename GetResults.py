@@ -220,6 +220,16 @@ def FixPulled( riderResults, race, category ):
 	if not catPull or not hasPulledSequence:
 		return
 	
+	# If the laps are not set for a category, use the laps of its best non-pulled finisher.
+	# Otherwise the pulled riders of that category would be dropped from the results.
+	for cat, rrs in catPull.items():
+		if not catWinnerLaps.get(cat):
+			catWinnerLaps[cat] = max(
+				(len(rr.lapTimes) for rr in riderResults
+					if rr.status == Finisher and rr.num not in setPull and race.getCategory(rr.num) == cat),
+				default=max( len(rr.lapTimes) for rr in rrs )
+			)
+	
 	pullSort = []
 	for cat, winnerLaps in catWinnerLaps.items():
 		if not winnerLaps:
