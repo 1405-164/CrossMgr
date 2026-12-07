@@ -2,6 +2,7 @@ import wx
 import wx.grid			as gridlib
 import re
 import os
+import unicodedata
 from collections import defaultdict
 
 import Utils
@@ -28,6 +29,38 @@ def getRiderInfo( bib ):
 		componentName = ''
 	
 	return ', '.join( f for f in (riderInfo.get('LastName',''), riderInfo.get('FirstName','')) if f ), riderInfo.get('Team', ''), componentName
+
+def parsePulledPaste( text ):
+	'''
+		Parse rows copied from a spreadsheet (or typed text) into a list of (lapsToGo, bib).
+		The columns match the table: Laps to Go on the left, Bib on the right.
+		A single column is taken as the Bib.
+		lapsToGo is 0 when blank, which means "same as the row above".
+		Rows without a numeric Bib (eg. a header row) are skipped.
+	'''
+	def toInt( v ):
+		# Accepts "6", "6.0", "-6" and "6 laps".  Returns None if there is no number.
+		m = re.match( r'[-+]?\s*(\d+)(?:\.0*)?(?!\d)', v.strip() )
+		return int(m.group(1)) if m else None
+	
+	# Normalizes full-width digits and spaces.
+	text = unicodedata.normalize( 'NFKC', text or '' )
+	rows = []
+	for line in text.splitlines():
+		if not line.strip():
+			continue
+		if '\t' in line:
+			fields = line.split( '\t' )		# Spreadsheet columns - keep empty cells.
+		else:
+			fields = re.split( r'[,;\s]+', line.rstrip() )
+		if len(fields) == 1:
+			lapsToGo, bib = None, toInt( fields[0] )
+		else:
+			lapsToGo, bib = toInt( fields[0] ), toInt( fields[1] )
+		if not bib:
+			continue
+		rows.append( (lapsToGo or 0, bib) )
+	return rows
 
 class TimeEditor(gridlib.GridCellEditor):
 	defaultValue = '00:00.000'
@@ -92,6 +125,13 @@ class Pulled( wx.Panel ):
 		self.useTableToPullRidersCkBox.SetToolTip( wx.ToolTip(_('Also requires Laps to be set in Categories screen.')) )
 		self.useTableToPullRidersCkBox.Bind( wx.EVT_CHECKBOX, self.onUseTableToPullRiders )
 		self.commitBtn = wx.Button( self, label=_('Commit') )
+		self.pasteBtn = wx.Button( self, label=_('Paste from Clipboard') )
+		self.pasteBtn.SetToolTip( wx.ToolTip('\n'.join([
+			_('Paste rows copied from a spreadsheet, starting at the selected row.'),
+			_('Two columns: Laps to Go, Bib.  One column: Bib.'),
+			_('Right-click a row to insert or delete rows.  Drag a row number to move a row.'),
+		])) )
+		self.pasteBtn.Bind( wx.EVT_BUTTON, lambda event: self.pasteFromClipboard() )
 		self.commitBtn.Bind( wx.EVT_BUTTON, self.doCommit )
 		self.hbs.Add( self.showingCategoryLabel, flag=wx.LEFT | wx.ALIGN_CENTRE_VERTICAL, border=0 )
 		self.hbs.Add( self.showingCategory, flag=wx.LEFT | wx.ALIGN_CENTRE_VERTICAL, border=2 )
@@ -99,6 +139,7 @@ class Pulled( wx.Panel ):
 		self.hbs.Add( self.categoryChoice, flag=wx.LEFT | wx.ALIGN_CENTRE_VERTICAL, border=2 )
 		self.hbs.Add( self.useTableToPullRidersCkBox, flag=wx.LEFT | wx.ALIGN_CENTRE_VERTICAL, border=18 )
 		self.hbs.Add( self.commitBtn, flag=wx.LEFT | wx.ALIGN_CENTRE_VERTICAL, border=32 )
+		self.hbs.Add( self.pasteBtn, flag=wx.LEFT | wx.ALIGN_CENTRE_VERTICAL, border=32 )
 		
 		#---------------------------------------------------------------
 		self.colNameFields = (
@@ -131,6 +172,10 @@ class Pulled( wx.Panel ):
 			self.grid.SetColAttr( col, attr )
 		
 		self.grid.Bind( wx.grid.EVT_GRID_CELL_CHANGED, self.onCellChange )
+		self.grid.Bind( wx.grid.EVT_GRID_CELL_RIGHT_CLICK, self.onRightClick )
+		self.grid.Bind( wx.grid.EVT_GRID_LABEL_RIGHT_CLICK, self.onRightClick )
+		self.grid.Bind( wx.grid.EVT_GRID_EDITOR_CREATED, self.onEditorCreated )
+		self.grid.Bind( wx.EVT_KEY_DOWN, self.onGridKey )
 		self.grid.AutoSizeColumns( False )
 		self.grid.AutoSizeRows( False )
 
@@ -165,6 +210,158 @@ class Pulled( wx.Panel ):
 		rowsRequired = rowUsed + 1 + self.spareRows
 		if self.grid.GetNumberRows() < rowsRequired:
 			self.grid.AppendRows( rowsRequired - self.grid.GetNumberRows() )
+	
+	#---------------------------------------------------------------
+	# Paste, insert and delete rows.
+	#
+	@staticmethod
+	def isPasteKey( event ):
+		return event.GetKeyCode() in (ord('V'), ord('v')) and event.CmdDown() and not event.AltDown()
+	
+	def onGridKey( self, event ):
+		if self.isPasteKey( event ):
+			self.pasteFromClipboard()
+		else:
+			event.Skip()
+	
+	def onEditorCreated( self, event ):
+		event.GetControl().Bind( wx.EVT_KEY_DOWN, self.onEditorKey )
+		event.Skip()
+	
+	def onEditorKey( self, event ):
+		# The cell editor is nearly always open, so it gets the paste key.
+		# A single value is pasted into the cell as usual.  Anything with rows or columns goes into the table.
+		if self.isPasteKey( event ):
+			text = self.getClipboardText()
+			if '\t' in text or '\n' in text.strip():
+				wx.CallAfter( self.pasteFromClipboard )
+				return
+		event.Skip()
+	
+	def getClipboardText( self ):
+		text = ''
+		if wx.TheClipboard.Open():
+			try:
+				data = wx.TextDataObject()
+				if wx.TheClipboard.GetData( data ):
+					text = data.GetText()
+			finally:
+				wx.TheClipboard.Close()
+		return text or ''
+	
+	def closeEditor( self ):
+		self.grid.SaveEditControlValue()	# Make sure the current edit is committed.
+		self.grid.DisableCellEditControl()
+	
+	def lastUsedRow( self ):
+		col = self.iCol['pulledBib']
+		for row in range(self.grid.GetNumberRows()-1, -1, -1):
+			if self.grid.GetCellValue(row, col).strip():
+				return row
+		return -1
+	
+	def pasteFromClipboard( self, row=None ):
+		race = Model.race
+		if not race or race.isTimeTrial:
+			return
+		
+		pasteRows = parsePulledPaste( self.getClipboardText() )
+		if not pasteRows:
+			Utils.MessageOK( self, '\n\n'.join([
+					_('Nothing to paste.'),
+					_('Copy two columns from a spreadsheet: Laps to Go, Bib (or the Bib column only).'),
+				]), _('Paste from Clipboard'), wx.ICON_WARNING )
+			return
+		
+		self.closeEditor()
+		if row is None:
+			row = self.grid.GetGridCursorRow()
+		row = max( row, 0 )
+		
+		colLapsToGo, colBib = self.iCol['lapsToGo'], self.iCol['pulledBib']
+		overwritten = sum( 1 for r in range(row, min(row+len(pasteRows), self.grid.GetNumberRows())) if self.grid.GetCellValue(r, colBib).strip() )
+		if overwritten and not Utils.MessageOKCancel( self, '\n\n'.join([
+				'{}: {}'.format(_('Rows to paste'), len(pasteRows)),
+				'{}: {}'.format(_('Existing rows that will be overwritten'), overwritten),
+				_('To keep them, press Cancel and paste starting at an empty row.'),
+			]), _('Paste from Clipboard') ):
+			return
+		
+		self.ensureSpareRows( row + len(pasteRows) - 1 )
+		for r, (lapsToGo, bib) in enumerate(pasteRows, row):
+			self.grid.SetCellValue( r, colLapsToGo, str(lapsToGo) if lapsToGo else '' )
+			self.grid.SetCellValue( r, colBib, str(bib) )
+		
+		# Tell the race to use the table - otherwise the pasted rows are discarded on the next refresh.
+		self.useTableToPullRidersCkBox.SetValue( True )
+		self.onUseTableToPullRiders( None )
+		self.updateRowInfo()
+	
+	def onRightClick( self, event ):
+		row = event.GetRow()
+		if row < 0:
+			return
+		self.closeEditor()
+		self.grid.SetGridCursor( row, max(self.grid.GetGridCursorCol(), 0) )
+		
+		menu = wx.Menu()
+		for label, callback in (
+				(_('Paste from Clipboard Starting Here'),	lambda event: self.pasteFromClipboard(row)),
+				(None, None),
+				(_('Insert Row Above'),						lambda event: self.insertRow(row)),
+				(_('Insert Row Below'),						lambda event: self.insertRow(row+1)),
+				(None, None),
+				(_('Delete Row'),							lambda event: self.deleteRow(row)),
+			):
+			if label:
+				self.Bind( wx.EVT_MENU, callback, menu.Append(wx.ID_ANY, label) )
+			else:
+				menu.AppendSeparator()
+		self.PopupMenu( menu )
+		menu.Destroy()
+	
+	def insertRow( self, row ):
+		self.closeEditor()
+		self.grid.InsertRows( row, 1 )
+		self.ensureSpareRows( self.lastUsedRow() )
+		self.updateRowInfo()
+		self.grid.SetGridCursor( row, self.iCol['pulledBib'] )
+	
+	def deleteRow( self, row ):
+		self.closeEditor()
+		colLapsToGo = self.iCol['lapsToGo']
+		# If the row starts a Laps to Go group, the next row becomes the start of the group.
+		lapsToGo = self.grid.GetCellValue( row, colLapsToGo ).strip()
+		if lapsToGo and row + 1 < self.grid.GetNumberRows() and not self.grid.GetCellValue( row+1, colLapsToGo ).strip():
+			self.grid.SetCellValue( row+1, colLapsToGo, lapsToGo )
+		self.grid.DeleteRows( row, 1 )
+		self.ensureSpareRows( self.lastUsedRow() )
+		self.updateRowInfo()
+	
+	def updateRowInfo( self ):
+		# Update the name, team, component and error of all rows from the Laps to Go and Bib.
+		success, info = self.getRaceInfo()
+		if not success:
+			return
+		race, category, results, laps = info
+		
+		colLapsToGo, colBib = self.iCol['lapsToGo'], self.iCol['pulledBib']
+		lapsToGoLast = 1
+		for row in range(self.grid.GetNumberRows()):
+			lapsToGo = int( '0' + re.sub('[^0-9]', '', self.grid.GetCellValue(row, colLapsToGo)) ) or lapsToGoLast
+			bib = int( '0' + re.sub('[^0-9]', '', self.grid.GetCellValue(row, colBib)) )
+			if bib:
+				lapsToGoLast = lapsToGo
+				name, team, component = getRiderInfo( bib )
+				error = self.getError( bib, lapsToGo, laps )
+			else:
+				name = team = component = error = ''
+			self.grid.SetCellValue( row, self.iCol['pulledName'], name )
+			self.grid.SetCellValue( row, self.iCol['pulledTeam'], team )
+			self.grid.SetCellValue( row, self.iCol['pulledComponent'], component )
+			self.grid.SetCellValue( row, self.iCol['pulledError'], error )
+		
+		wx.CallAfter( self.grid.AutoSizeColumns, False )
 	
 	def doCommit( self, event ):
 		self.commit()
